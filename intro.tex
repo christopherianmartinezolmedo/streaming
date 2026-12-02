@@ -1,0 +1,30 @@
+\chapter{Introducción y preparación}
+
+\section{Objetivo}
+Resolver la práctica \textbf{Streaming en Spark}: el Caso 1 (WordCount sobre un socket), los ejemplos de fuentes y sinks, el ejercicio de modos de salida y el ejercicio de triggers, y dejar Spark funcionando para poder mostrar su interfaz web en un puerto distinto al de la práctica anterior.
+
+\section{Paso 1: Leer la práctica en Notion}
+Se buscó en Notion la página llamada \textbf{Streaming} y se leyó completa. Contiene la teoría de Structured Streaming (fuentes, sinks, modos de salida, transformaciones con y sin estado, triggers), el uso de \texttt{netcat}, el Caso 1 y dos ejercicios.
+
+\section{Paso 2: Crear el entorno con Docker}
+Se reutilizó la imagen \texttt{dataframes-spark} de la práctica anterior (Python 3.11, Java, PySpark y Jupyter), construida con este \texttt{Dockerfile}:
+\begin{Verbatim}[fontsize=\footnotesize,frame=single]
+FROM python:3.11-slim
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    default-jre-headless procps && rm -rf /var/lib/apt/lists/*
+RUN pip install -q pyspark jupyterlab nbconvert ipykernel
+WORKDIR /work
+\end{Verbatim}
+
+\section{Paso 3: Simular netcat}
+La práctica usa \texttt{nc -lk 9999} para enviar texto a Spark. Como en el contenedor no existe \texttt{nc}, se escribió el módulo \texttt{servidor.py}, un servidor TCP en Python que abre el puerto 9999 y envía a Spark las líneas que se le pidan (el mismo comportamiento que \texttt{nc -lk}).
+
+\section{Paso 4: Escribir y ejecutar el notebook}
+Se escribió el notebook \texttt{streaming.ipynb} (generado con \texttt{generar\_notebook.py}) y se ejecutó completo dentro del contenedor:
+\begin{Verbatim}[fontsize=\footnotesize,frame=single]
+docker run --rm -v "$PWD":/work dataframes-spark \
+  jupyter nbconvert --to notebook --execute --inplace streaming.ipynb
+\end{Verbatim}
+Todas las celdas corrieron sin errores. Como el sink \texttt{console} imprime en la terminal de la JVM y no en el notebook, los resultados se guardan con el sink \texttt{memory} y se consultan con \texttt{spark.sql}. Aun así se muestra cada celda con su salida real.
+
+\chapter{Ejercicios y casos prácticos}

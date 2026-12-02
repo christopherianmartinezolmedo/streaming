@@ -1,0 +1,466 @@
+\documentclass{report}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage[spanish]{babel}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[letterpaper, margin=2.5cm]{geometry}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{eso-pic}
+\usepackage{fvextra}
+
+% Colores de la UPQ
+\definecolor{UPQguinda}{HTML}{762335}
+\definecolor{UPQazul}{HTML}{1E254A}
+
+% Marco institucional (dos lineas alrededor de cada pagina)
+\AddToShipoutPictureBG{
+    \begin{tikzpicture}[remember picture, overlay]
+        \draw[UPQguinda, line width=6pt]
+            ([shift={(1.4cm,-1.4cm)}]current page.north west)
+            rectangle
+            ([shift={(-1.4cm,1.4cm)}]current page.south east);
+        \draw[UPQazul, line width=6pt]
+            ([shift={(1.55cm,-1.55cm)}]current page.north west)
+            rectangle
+            ([shift={(-1.55cm,1.55cm)}]current page.south east);
+    \end{tikzpicture}
+}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.8em}
+
+
+\begin{document}
+
+\begin{titlepage}
+\centering
+{\Large Universidad Politécnica de Querétaro}\\
+\vspace{0.5cm}
+{\Large Ingenieria en Datos e Inteligencia Artificial}\\
+\vspace{1cm}
+\includegraphics[width=6cm]{UPQ-Logo.png}
+
+\vspace{1cm}
+{\huge \bfseries Streaming}\\
+\vspace{1.5cm}
+
+{\Large Materia: \\Manejo masivo de datos}
+\vspace{1.5cm}
+
+{\Large Grupo: \\IDIA 222}\\
+\vspace{1.5cm}
+
+{\Large Integrantes:}\\
+
+{\Large Martínez Olmedo Christopher Ian}\\
+
+\vspace{1cm}
+{\Large Asesor:\\Javier Moya Moya}\\
+
+\vspace{2cm}
+{\Large Fecha: diciembre de 2026}
+\end{titlepage}
+
+
+\tableofcontents
+
+\newpage
+
+\chapter{Introducción y preparación}
+
+\section{Objetivo}
+Resolver la práctica \textbf{Streaming en Spark}: el Caso 1 (WordCount sobre un socket), los ejemplos de fuentes y sinks, el ejercicio de modos de salida y el ejercicio de triggers, y dejar Spark funcionando para poder mostrar su interfaz web en un puerto distinto al de la práctica anterior.
+
+\section{Paso 1: Leer la práctica en Notion}
+Se buscó en Notion la página llamada \textbf{Streaming} y se leyó completa. Contiene la teoría de Structured Streaming (fuentes, sinks, modos de salida, transformaciones con y sin estado, triggers), el uso de \texttt{netcat}, el Caso 1 y dos ejercicios.
+
+\section{Paso 2: Crear el entorno con Docker}
+Se reutilizó la imagen \texttt{dataframes-spark} de la práctica anterior (Python 3.11, Java, PySpark y Jupyter), construida con este \texttt{Dockerfile}:
+\begin{Verbatim}[fontsize=\footnotesize,frame=single]
+FROM python:3.11-slim
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    default-jre-headless procps && rm -rf /var/lib/apt/lists/*
+RUN pip install -q pyspark jupyterlab nbconvert ipykernel
+WORKDIR /work
+\end{Verbatim}
+
+\section{Paso 3: Simular netcat}
+La práctica usa \texttt{nc -lk 9999} para enviar texto a Spark. Como en el contenedor no existe \texttt{nc}, se escribió el módulo \texttt{servidor.py}, un servidor TCP en Python que abre el puerto 9999 y envía a Spark las líneas que se le pidan (el mismo comportamiento que \texttt{nc -lk}).
+
+\section{Paso 4: Escribir y ejecutar el notebook}
+Se escribió el notebook \texttt{streaming.ipynb} (generado con \texttt{generar\_notebook.py}) y se ejecutó completo dentro del contenedor:
+\begin{Verbatim}[fontsize=\footnotesize,frame=single]
+docker run --rm -v "$PWD":/work dataframes-spark \
+  jupyter nbconvert --to notebook --execute --inplace streaming.ipynb
+\end{Verbatim}
+Todas las celdas corrieron sin errores. Como el sink \texttt{console} imprime en la terminal de la JVM y no en el notebook, los resultados se guardan con el sink \texttt{memory} y se consultan con \texttt{spark.sql}. Aun así se muestra cada celda con su salida real.
+
+\chapter{Ejercicios y casos prácticos}
+
+
+\section{Preparación: sesión de Spark y fuente de datos tipo netcat}
+
+Se usan 2 hilos (\texttt{local[2]}): uno para recibir y otro para procesar. Como en el contenedor no hay \texttt{nc}, \texttt{servidor.py} hace lo mismo que \texttt{nc -lk 9999}: abre el puerto y envía las líneas que le pasemos.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+import time
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import explode, split, col
+from servidor import Servidor
+
+spark = (SparkSession.builder.master("local[2]").appName("Streaming IABD WordCount")
+         .config("spark.ui.port", "4042").config("spark.sql.shuffle.partitions", "2")
+         .getOrCreate())
+spark.sparkContext.setLogLevel("ERROR")
+srv = Servidor(9999)   # equivale a: nc -lk 9999
+def mostrar(tabla, espera=4):
+    time.sleep(espera)
+    spark.sql(f"select * from {tabla} order by palabra").show()
+print("Spark", spark.version)
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+Spark 4.3.0
+\end{Verbatim}
+
+\section{Caso 1: Hola Spark Streaming (WordCount)}
+
+Fuente: \texttt{readStream} con formato socket. Lógica: \texttt{explode} + \texttt{split} + \texttt{groupBy().count()}. Salida en modo \texttt{complete}. Se usa el sink \texttt{memory} (tabla consultable) porque la consola del sink \texttt{console} sale por la terminal de la JVM y no por el notebook.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+lineasDF = spark.readStream.format("socket").option("host", "localhost").option("port", "9999").load()
+palabrasDF = lineasDF.select(explode(split(lineasDF.value, ' ')).alias('palabra'))
+cantidadDF = palabrasDF.groupBy("palabra").count()
+print("¿Es streaming?", lineasDF.isStreaming)
+lineasDF.printSchema()
+
+q1 = cantidadDF.writeStream.format("memory").queryName("caso1").outputMode("complete").start()
+time.sleep(3)
+srv.enviar("hola spark streaming")
+srv.enviar("hola mundo")
+mostrar("caso1")
+srv.enviar("spark spark spark")
+mostrar("caso1")
+print("Estado:", q1.status["message"])
+q1.stop()
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+¿Es streaming? True
+root
+ |-- value: string (nullable = true)
+
++---------+-----+
+|  palabra|count|
++---------+-----+
+|     hola|    2|
+|    mundo|    1|
+|    spark|    1|
+|streaming|    1|
++---------+-----+
+
++---------+-----+
+|  palabra|count|
++---------+-----+
+|     hola|    2|
+|    mundo|    1|
+|    spark|    4|
+|streaming|    1|
++---------+-----+
+
+Estado: Waiting for data to arrive
+\end{Verbatim}
+
+\section{Ejercicio: compara los modos de salida}
+
+Se mandan las dos frases del ejercicio: «Esta es la primera frase» y «Enviamos segunda linea primera». Se prueba \texttt{complete}, \texttt{update} y \texttt{append}.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+def prueba(modo):
+    print("=== outputMode =", modo, "===")
+    srv2 = srv
+    q = cantidadDF.writeStream.format("memory").queryName("modo_" + modo).outputMode(modo).start()
+    time.sleep(3)
+    srv2.enviar("Esta es la primera frase")
+    time.sleep(4)
+    srv2.enviar("Enviamos segunda linea primera")
+    time.sleep(4)
+    spark.sql("select * from modo_" + modo + " order by palabra").show(30)
+    q.stop()
+
+prueba("complete")
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+=== outputMode = complete ===
++--------+-----+
+| palabra|count|
++--------+-----+
+|Enviamos|    1|
+|    Esta|    1|
+|      es|    1|
+|   frase|    1|
+|      la|    1|
+|   linea|    1|
+| primera|    2|
+| segunda|    1|
++--------+-----+
+\end{Verbatim}
+
+Con \texttt{complete} la tabla final contiene todas las palabras con su conteo acumulado (la palabra «primera» aparece con 2). Ahora \texttt{update}:
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+prueba("update")
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+=== outputMode = update ===
++--------+-----+
+| palabra|count|
++--------+-----+
+|Enviamos|    1|
+|    Esta|    1|
+|      es|    1|
+|   frase|    1|
+|      la|    1|
+|   linea|    1|
+| primera|    2|
+| primera|    1|
+| segunda|    1|
++--------+-----+
+\end{Verbatim}
+
+Con \texttt{update} la tabla de memoria acumula solo las filas que cambiaron en cada micro-batch: «primera» aparece primero con 1 y luego otra vez con 2. Ahora \texttt{append}:
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+try:
+    q = cantidadDF.writeStream.format("memory").queryName("modo_append").outputMode("append").start()
+except Exception as e:
+    print(type(e).__name__)
+    print(str(e).split("\n")[0])
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+AnalysisException
+[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming DataFrames/DataSets. SQLSTATE: 42KDE
+\end{Verbatim}
+
+\section{Fuentes de datos}
+
+\textbf{Rate:} genera filas con \texttt{timestamp} y \texttt{value} (contador desde 0).
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+rateDF = spark.readStream.format("rate").option("rowsPerSecond", 2).load()
+rateDF.printSchema()
+qr = rateDF.writeStream.format("memory").queryName("rate_t").outputMode("append").start()
+time.sleep(6)
+spark.sql("select * from rate_t order by value limit 8").show(truncate=False)
+print("Filas generadas:", spark.sql("select count(*) from rate_t").collect()[0][0])
+qr.stop()
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+root
+ |-- timestamp: timestamp (nullable = true)
+ |-- value: long (nullable = true)
+
++-----------------------+-----+
+|timestamp              |value|
++-----------------------+-----+
+|2026-12-02 18:55:18.042|0    |
+|2026-12-02 18:55:18.542|1    |
+|2026-12-02 18:55:19.042|2    |
+|2026-12-02 18:55:19.542|3    |
+|2026-12-02 18:55:20.042|4    |
+|2026-12-02 18:55:20.542|5    |
+|2026-12-02 18:55:21.042|6    |
+|2026-12-02 18:55:21.542|7    |
++-----------------------+-----+
+
+Filas generadas: 12
+\end{Verbatim}
+
+\textbf{Fichero:} lee los CSV que van apareciendo en un directorio. Se escribe un primer archivo, se inicia el stream, y luego se agrega un segundo archivo.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+import os, shutil
+from pyspark.sql.types import StructType
+d = "/tmp/entrada_csv"; shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+open(d + "/a.csv", "w").write("Ana;30\nLuis;25\n")
+esquemaUsuario = StructType().add("nombre", "string").add("edad", "integer")
+csvDF = spark.readStream.option("sep", ";").schema(esquemaUsuario).csv(d)
+qc = csvDF.writeStream.format("memory").queryName("csv_t").outputMode("append").start()
+time.sleep(5)
+print("Tras a.csv:"); spark.sql("select * from csv_t").show()
+open(d + "/b.csv", "w").write("Maria;41\n")
+time.sleep(5)
+print("Tras b.csv:"); spark.sql("select * from csv_t").show()
+qc.stop()
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+Tras a.csv:
++------+----+
+|nombre|edad|
++------+----+
+|   Ana|  30|
+|  Luis|  25|
++------+----+
+
+Tras b.csv:
++------+----+
+|nombre|edad|
++------+----+
+|   Ana|  30|
+|  Luis|  25|
+| Maria|  41|
++------+----+
+\end{Verbatim}
+
+\section{Sinks: fichero (parquet) y consola}
+
+El sink de fichero necesita \texttt{checkpointLocation}. Se escribe el flujo \texttt{rate} a parquet y se lee después como DataFrame normal.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+shutil.rmtree("/tmp/salida_pq", ignore_errors=True); shutil.rmtree("/tmp/chk_pq", ignore_errors=True)
+qp = (spark.readStream.format("rate").option("rowsPerSecond", 5).load()
+      .writeStream.format("parquet").option("path", "/tmp/salida_pq")
+      .option("checkpointLocation", "/tmp/chk_pq").start())
+time.sleep(8); qp.stop()
+res = spark.read.parquet("/tmp/salida_pq")
+print("Filas guardadas en parquet:", res.count())
+res.orderBy("value").show(5, truncate=False)
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+Filas guardadas en parquet: 35
++----------------------+-----+
+|timestamp             |value|
++----------------------+-----+
+|2026-12-02 18:55:35.06|0    |
+|2026-12-02 18:55:35.26|1    |
+|2026-12-02 18:55:35.46|2    |
+|2026-12-02 18:55:35.66|3    |
+|2026-12-02 18:55:35.86|4    |
++----------------------+-----+
+only showing top 5 rows
+\end{Verbatim}
+
+\section{Transformaciones: sin estado y operaciones no soportadas}
+
+\texttt{filter}/\texttt{select} son stateless y funcionan en \texttt{append}. \texttt{count()}, \texttt{show()} y \texttt{sort} (sin agregación) directos sobre un streaming DataFrame lanzan \texttt{AnalysisException}.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+pares = rateDF.filter(col("value") % 2 == 0).select("value")
+qs = pares.writeStream.format("memory").queryName("pares").outputMode("append").start()
+time.sleep(6); qs.stop()
+spark.sql("select * from pares order by value limit 6").show()
+for nombre, f in [("count()", lambda: lineasDF.count()), ("show()", lambda: lineasDF.show()), ("sort", lambda: lineasDF.sort("value").writeStream.format("memory").queryName("x").start())]:
+    try:
+        f(); print(nombre, "-> sin error")
+    except Exception as e:
+        print(nombre, "->", type(e).__name__, ":", str(e).split("\n")[0][:110])
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
++-----+
+|value|
++-----+
+|    0|
+|    2|
+|    4|
+|    6|
+|    8|
++-----+
+
+count() -> AnalysisException : Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow de
+show() -> AnalysisException : Queries with streaming sources must be executed with writeStream.start(), or from a streaming table or flow de
+sort -> AnalysisException : Sorting is not supported on streaming DataFrames/Datasets, unless it is on aggregated DataFrame/Dataset in Com
+\end{Verbatim}
+
+\section{Ejercicio: Triggers}
+
+Se fija \texttt{trigger(processingTime='1 minute')} y se mandan frases espaciadas menos de un minuto. El resultado solo aparece cuando se cumple el intervalo. Se mide el tiempo de aparición.
+
+\textbf{Código:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+q = (cantidadDF.writeStream.format("memory").queryName("trig").outputMode("complete")
+     .trigger(processingTime="1 minute").start())
+time.sleep(2)   # el primer micro-batch (vacio) corre de inmediato
+t0 = time.time()
+srv.enviar("Esta es la primera frase")
+time.sleep(15); srv.enviar("Enviamos segunda linea primera")
+for seg in (5, 20, 40, 55, 70, 80):
+    while time.time() - t0 < seg: time.sleep(1)
+    n = spark.sql("select count(*) from trig").collect()[0][0]
+    print(f"t = {time.time()-t0:5.1f} s -> filas visibles en la tabla: {n}")
+spark.sql("select * from trig order by palabra").show()
+q.stop()
+\end{Verbatim}
+
+\textbf{Salida:}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines=true,frame=single]
+t =  15.1 s -> filas visibles en la tabla: 5
+t =  20.2 s -> filas visibles en la tabla: 5
+t =  40.3 s -> filas visibles en la tabla: 5
+t =  55.3 s -> filas visibles en la tabla: 5
+t =  70.4 s -> filas visibles en la tabla: 8
+t =  80.5 s -> filas visibles en la tabla: 8
++--------+-----+
+| palabra|count|
++--------+-----+
+|Enviamos|    1|
+|    Esta|    1|
+|      es|    1|
+|   frase|    1|
+|      la|    1|
+|   linea|    1|
+| primera|    2|
+| segunda|    1|
++--------+-----+
+\end{Verbatim}
+
+\section{Spark UI}
+
+La interfaz de Streaming (pestaña *Structured Streaming*) se consulta con \texttt{spark\_ui\_streaming.py}, que deja un WordCount continuo corriendo.
+
+\chapter{Spark UI y cómo revisarlo}
+
+Para poder mostrar la interfaz de Spark se creó el script \texttt{spark\_ui\_streaming.py}, que deja corriendo un WordCount continuo (frases aleatorias enviadas por un socket, trigger cada 5 segundos), y el script \texttt{levantar\_ui.sh} que lo lanza en un contenedor en segundo plano. La interfaz usa el puerto \textbf{4041}, distinto al \texttt{4040} de la práctica de DataFrames, por lo que ambas pueden estar activas a la vez:
+\begin{Verbatim}[fontsize=\footnotesize,frame=single]
+./levantar_ui.sh
+\end{Verbatim}
+Después de unos 30 segundos se abre en el navegador \texttt{http://localhost:4041}. Pestañas útiles:
+\begin{itemize}
+\item \textbf{Structured Streaming}: la consulta \texttt{wordcount}, su tasa de entrada y su duración por lote.
+\item \textbf{Jobs} y \textbf{Stages}: un trabajo por cada micro-batch.
+\item \textbf{SQL / DataFrame}: el plan de ejecución de cada lote.
+\end{itemize}
+Para apagarlo: \texttt{docker rm -f streaming-ui}.
+
+\chapter{Conclusiones}
+Structured Streaming permite reutilizar la API de DataFrames sobre datos que llegan continuamente: la misma lógica de \texttt{explode}, \texttt{split} y \texttt{groupBy} funciona igual que en batch. El modo de salida depende de la operación: con agregaciones, \texttt{complete} entrega la tabla completa, \texttt{update} solo las filas que cambian y \texttt{append} no se permite sin watermark. También se comprobó que operaciones como \texttt{count()}, \texttt{show()} o \texttt{sort} sobre un flujo no acotado lanzan \texttt{AnalysisException}. En el ejercicio de triggers, con \texttt{processingTime="1 minute"} la segunda frase solo apareció en la tabla cuando se cumplió el minuto, a diferencia del trigger por defecto, que procesa en cuanto llegan datos.
+
+
+\end{document}

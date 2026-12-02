@@ -1,0 +1,16 @@
+\chapter{Spark UI y cómo revisarlo}
+
+Para poder mostrar la interfaz de Spark se creó el script \texttt{spark\_ui\_streaming.py}, que deja corriendo un WordCount continuo (frases aleatorias enviadas por un socket, trigger cada 5 segundos), y el script \texttt{levantar\_ui.sh} que lo lanza en un contenedor en segundo plano. La interfaz usa el puerto \textbf{4041}, distinto al \texttt{4040} de la práctica de DataFrames, por lo que ambas pueden estar activas a la vez:
+\begin{Verbatim}[fontsize=\footnotesize,frame=single]
+./levantar_ui.sh
+\end{Verbatim}
+Después de unos 30 segundos se abre en el navegador \texttt{http://localhost:4041}. Pestañas útiles:
+\begin{itemize}
+\item \textbf{Structured Streaming}: la consulta \texttt{wordcount}, su tasa de entrada y su duración por lote.
+\item \textbf{Jobs} y \textbf{Stages}: un trabajo por cada micro-batch.
+\item \textbf{SQL / DataFrame}: el plan de ejecución de cada lote.
+\end{itemize}
+Para apagarlo: \texttt{docker rm -f streaming-ui}.
+
+\chapter{Conclusiones}
+Structured Streaming permite reutilizar la API de DataFrames sobre datos que llegan continuamente: la misma lógica de \texttt{explode}, \texttt{split} y \texttt{groupBy} funciona igual que en batch. El modo de salida depende de la operación: con agregaciones, \texttt{complete} entrega la tabla completa, \texttt{update} solo las filas que cambian y \texttt{append} no se permite sin watermark. También se comprobó que operaciones como \texttt{count()}, \texttt{show()} o \texttt{sort} sobre un flujo no acotado lanzan \texttt{AnalysisException}. En el ejercicio de triggers, con \texttt{processingTime="1 minute"} la segunda frase solo apareció en la tabla cuando se cumplió el minuto, a diferencia del trigger por defecto, que procesa en cuanto llegan datos.
